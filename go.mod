@@ -2,7 +2,10 @@ module github.com/Kobi-Ampem/ledgr
 
 go 1.27
 
-require github.com/jackc/pgx/v5 v5.13.0
+require (
+	github.com/jackc/pgx/v5 v5.13.0
+	pgregory.net/rapid v1.3.0
+)
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect
