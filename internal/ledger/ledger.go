@@ -193,6 +193,23 @@ func (s *Store) Post(ctx context.Context, clientID string, req TransferRequest) 
 	return txn, err
 }
 
+// PostTx is Post inside the caller's transaction, for work that must commit with the
+// transfer (an idempotency key, an outbox event). It writes nothing when it returns a
+// refusal (InvalidError, ErrNotFound or ErrInsufficientFunds), so the caller may still
+// commit other work.
+func PostTx(ctx context.Context, tx pgx.Tx, clientID string, req TransferRequest) (Transaction, error) {
+	if err := req.Validate(); err != nil {
+		return Transaction{}, err
+	}
+	return post(ctx, tx, clientID, req)
+}
+
+// IsRefusal reports whether err is a business refusal rather than a failure.
+func IsRefusal(err error) bool {
+	var inv *InvalidError
+	return errors.As(err, &inv) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrInsufficientFunds)
+}
+
 // lockPair locks both accounts, in id order whatever the transfer's direction, so that a
 // transfer A to B and one B to A cannot each hold one lock and wait for the other.
 func lockPair(ctx context.Context, tx pgx.Tx, clientID, payer, payee string) (p, q Account, err error) {
@@ -230,15 +247,11 @@ func post(ctx context.Context, tx pgx.Tx, clientID string, req TransferRequest) 
 	if payer.MinBalanceMinor != nil && payer.BalanceMinor-req.AmountMinor < *payer.MinBalanceMinor {
 		return Transaction{}, ErrInsufficientFunds
 	}
-	var t Transaction
-	err = tx.QueryRow(ctx, `INSERT INTO transactions
+	t, err := scanTxn(tx.QueryRow(ctx, `INSERT INTO transactions
 		(client_id, type, status, amount_minor, payer_id, payee_id, reference, posted_at)
 		VALUES ($1, $2, 'posted', $3, $4, $5, $6, now())
-		RETURNING id, type, status, amount_minor, currency, payer_id, payee_id, reference,
-		          created_at, posted_at`,
-		clientID, req.Type, req.AmountMinor, req.PayerID, req.PayeeID, req.Reference).Scan(
-		&t.ID, &t.Type, &t.Status, &t.AmountMinor, &t.Currency, &t.PayerID, &t.PayeeID,
-		&t.Reference, &t.CreatedAt, &t.PostedAt)
+		RETURNING `+txnCols,
+		clientID, req.Type, req.AmountMinor, req.PayerID, req.PayeeID, req.Reference))
 	if err != nil {
 		return t, err
 	}
@@ -251,4 +264,26 @@ func post(ctx context.Context, tx pgx.Tx, clientID string, req TransferRequest) 
 		FROM e WHERE a.id = e.account_id`,
 		t.ID, req.PayerID, req.PayeeID, req.AmountMinor)
 	return t, err
+}
+
+const txnCols = `id, type, status, amount_minor, currency, payer_id, payee_id, reference,
+	created_at, posted_at`
+
+func scanTxn(row pgx.Row) (Transaction, error) {
+	var t Transaction
+	err := row.Scan(&t.ID, &t.Type, &t.Status, &t.AmountMinor, &t.Currency, &t.PayerID,
+		&t.PayeeID, &t.Reference, &t.CreatedAt, &t.PostedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
+}
+
+// Transaction returns one of the client's transactions.
+func (s *Store) Transaction(ctx context.Context, clientID, id string) (Transaction, error) {
+	if !ValidID(id) {
+		return Transaction{}, ErrNotFound
+	}
+	return scanTxn(s.pool.QueryRow(ctx, `SELECT `+txnCols+` FROM transactions
+		WHERE id = $1 AND client_id = $2`, id, clientID))
 }
