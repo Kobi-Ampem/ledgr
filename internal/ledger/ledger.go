@@ -193,6 +193,23 @@ func (s *Store) Post(ctx context.Context, clientID string, req TransferRequest) 
 	return txn, err
 }
 
+// PostTx is Post inside the caller's transaction, for work that must commit with the
+// transfer (an idempotency key, an outbox event). It writes nothing when it returns a
+// refusal (InvalidError, ErrNotFound or ErrInsufficientFunds), so the caller may still
+// commit other work.
+func PostTx(ctx context.Context, tx pgx.Tx, clientID string, req TransferRequest) (Transaction, error) {
+	if err := req.Validate(); err != nil {
+		return Transaction{}, err
+	}
+	return post(ctx, tx, clientID, req)
+}
+
+// IsRefusal reports whether err is a business refusal rather than a failure.
+func IsRefusal(err error) bool {
+	var inv *InvalidError
+	return errors.As(err, &inv) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrInsufficientFunds)
+}
+
 // lockPair locks both accounts, in id order whatever the transfer's direction, so that a
 // transfer A to B and one B to A cannot each hold one lock and wait for the other.
 func lockPair(ctx context.Context, tx pgx.Tx, clientID, payer, payee string) (p, q Account, err error) {

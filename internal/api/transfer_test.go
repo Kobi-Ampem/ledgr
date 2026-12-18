@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/rand"
 	"testing"
 
 	"github.com/Kobi-Ampem/ledgr/internal/ledger"
@@ -18,8 +19,12 @@ func (e *env) fund(key string, amount int64) (float, user string) {
 	return float, user
 }
 
+// transfer posts with a fresh Idempotency-Key unless hdr sets one.
 func (e *env) transfer(key string, req ledger.TransferRequest, hdr map[string]string, out any) int {
 	e.t.Helper()
+	if hdr == nil {
+		hdr = map[string]string{"Idempotency-Key": rand.Text()}
+	}
 	return e.do("POST", "/v1/transfers", key, req, hdr, out).StatusCode
 }
 

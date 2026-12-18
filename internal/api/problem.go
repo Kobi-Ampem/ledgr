@@ -16,12 +16,19 @@ type Problem struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// writeProblem sends a problem; slug names the problem type, for example "insufficient-funds".
-func writeProblem(w http.ResponseWriter, status int, slug, title, detail string) {
+// newProblem builds a problem; slug names its type, for example "insufficient-funds".
+func newProblem(status int, slug, title, detail string) Problem {
+	return Problem{Type: problemBase + slug, Title: title, Status: status, Detail: detail}
+}
+
+func sendProblem(w http.ResponseWriter, p Problem) {
 	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(Problem{Type: problemBase + slug, Title: title, Status: status,
-		Detail: detail})
+	w.WriteHeader(p.Status)
+	json.NewEncoder(w).Encode(p)
+}
+
+func writeProblem(w http.ResponseWriter, status int, slug, title, detail string) {
+	sendProblem(w, newProblem(status, slug, title, detail))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
