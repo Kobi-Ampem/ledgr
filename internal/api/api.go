@@ -33,6 +33,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.Handle("POST /v1/accounts", s.authed(s.openAccount))
 	mux.Handle("GET /v1/accounts/{id}", s.authed(s.getAccount))
+	mux.Handle("POST /v1/transfers", s.authed(s.createTransfer))
+	mux.Handle("GET /v1/transfers/{id}", s.authed(s.getTransfer))
 	return s.logged(mux)
 }
 
@@ -160,4 +162,27 @@ func (s *Server) getAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a)
+}
+
+func (s *Server) createTransfer(w http.ResponseWriter, r *http.Request) {
+	var req ledger.TransferRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	t, err := s.Ledger.Post(r.Context(), clientFrom(r.Context()).ID, req)
+	if err != nil {
+		s.ledgerError(w, r, err)
+		return
+	}
+	w.Header().Set("Location", "/v1/transfers/"+t.ID)
+	writeJSON(w, http.StatusCreated, t)
+}
+
+func (s *Server) getTransfer(w http.ResponseWriter, r *http.Request) {
+	t, err := s.Ledger.Transaction(r.Context(), clientFrom(r.Context()).ID, r.PathValue("id"))
+	if err != nil {
+		s.ledgerError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
 }
