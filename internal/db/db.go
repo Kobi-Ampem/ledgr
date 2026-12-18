@@ -23,6 +23,8 @@ func Open(ctx context.Context, dsn string, maxConns int32) (*pgxpool.Pool, error
 	if err != nil {
 		return nil, err
 	}
+	// Timestamps come back in UTC whatever the server's zone, so the API always shows UTC.
+	cfg.ConnConfig.RuntimeParams["timezone"] = "UTC"
 	if maxConns > 0 {
 		cfg.MaxConns = maxConns
 	}

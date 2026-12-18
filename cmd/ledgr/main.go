@@ -5,10 +5,15 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"os"
+	"time"
 
+	"github.com/Kobi-Ampem/ledgr/internal/api"
 	"github.com/Kobi-Ampem/ledgr/internal/auth"
 	"github.com/Kobi-Ampem/ledgr/internal/db"
+	"github.com/Kobi-Ampem/ledgr/internal/ledger"
 )
 
 const usage = `usage: ledgr <command> [flags]
@@ -28,6 +33,8 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
+	case "serve":
+		err = serve(os.Args[2:])
 	case "migrate":
 		err = migrate(os.Args[2:])
 	case "create-client":
@@ -44,6 +51,34 @@ func main() {
 
 func dsnFlag(fs *flag.FlagSet) *string {
 	return fs.String("dsn", os.Getenv("LEDGR_DSN"), "Postgres connection string")
+}
+
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	dsn := dsnFlag(fs)
+	addr := fs.String("addr", "127.0.0.1:8080", "listen address")
+	fs.Parse(args)
+	ctx := context.Background()
+	pool, err := db.Open(ctx, *dsn, 0)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if _, err := db.Migrate(ctx, pool); err != nil {
+		return err
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	s := &api.Server{Pool: pool, Ledger: ledger.New(pool), Log: log}
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 5 * time.Second, // slow clients cannot hold connections open
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	log.Info("listening", "addr", *addr)
+	return srv.ListenAndServe()
 }
 
 func migrate(args []string) error {
