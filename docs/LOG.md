@@ -31,3 +31,18 @@ Real bugs (symptom, root cause, fix, lesson) and failed ideas (with numbers), ne
   (25 to 36%), 632 to 705 refused for insufficient funds, 219 to 262 invalid. The planted bug
   is now caught after 0 or 1 runs.
 - **Lesson.** Count what a property test actually exercises before trusting a green result.
+
+## 2 Dec 2026: failed idea, proving the idempotency race with 1,000 concurrent requests
+
+- **What I tried.** 1,000 requests with one Idempotency-Key from 50 goroutines, expecting many
+  of them to collide inside the claim (two transactions inserting the same key at once).
+- **Numbers.** It passed every time in about 0.1 s, but a temporary counter showed that in 2 of
+  3 runs no request lost a claim at all: the first request committed so fast that the other 999
+  found the stored response on the fast path and never reached the insert. In the third run 3
+  requests raced into the claim. So the test proved "one transfer" but only sometimes exercised
+  the code that makes it true under a real race.
+- **Fix.** Kept the end-to-end test, and added deterministic tests in `internal/idem`: hold the
+  first claim's transaction open, check that a second claim on the same key waits (200 ms), then
+  commit (the second claim must lose) or roll back (the second claim must win).
+- **Lesson.** A concurrency test that passes quickly may simply not be concurrent. Force the
+  interleaving you care about.
