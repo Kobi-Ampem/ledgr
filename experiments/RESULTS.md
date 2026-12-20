@@ -46,3 +46,9 @@ Whole run: 5 min 16 s.
   after 10 attempts. With so few hot accounts nearly every pair of transfers conflicts. Retries
   with backoff would fail less, but each conflict is still work thrown away.
 - Ordered row locks: no errors, nothing lost, 40 times the throughput. Chosen (decision 0002).
+
+## 2026-12-02: fuzzing the webhook signature parser
+
+- **Command.** `go test -run XXX -fuzz FuzzVerify -fuzztime 30s ./internal/webhook`
+- **Property.** No header crashes `Verify`, and none passes without the secret.
+- **Result.** 11,492,915 inputs in 30 s, 133 interesting inputs kept by the fuzzer, 0 failures.
