@@ -42,11 +42,13 @@ type Dispatcher struct {
 	client *http.Client
 }
 
-// Provisional retry settings; experiment 3 sets the final values.
+// Retry settings from experiment 3 (experiments/RESULTS.md): a receiver down for 24 hours
+// loses nothing (the schedule spans about 34 hours), a short blip is retried within seconds,
+// and a day-long outage costs about 58 attempts per event.
 const (
 	defaultBase        = 2 * time.Second
-	defaultCap         = 30 * time.Minute
-	defaultMaxAttempts = 15
+	defaultCap         = time.Hour
+	defaultMaxAttempts = 80
 )
 
 func (d *Dispatcher) init() {

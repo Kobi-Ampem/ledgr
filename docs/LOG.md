@@ -61,3 +61,15 @@ Real bugs (symptom, root cause, fix, lesson) and failed ideas (with numbers), ne
   checks 200 attempts with a ceiling it computes without shifting past the cap.
 - **Lesson.** Retry counts grow without anyone watching; any formula with `2^attempt` needs a
   bound that is checked before the arithmetic, not after.
+
+## 2 Dec 2026: failed idea, 15 retry attempts "with exponential backoff"
+
+- **What I tried.** The first dispatcher used base 2 s, cap 30 min, 15 attempts, picked by feel:
+  15 doublings of 2 s is far more than a day.
+- **Numbers.** Experiment 3 showed the 15 attempts span about 1 h 17 min (median), because the
+  doubling hits the cap after 10 attempts and full jitter halves every gap on average. A
+  receiver down for 6 h lost 100% of its events.
+- **Fix.** Settings chosen from the sweep: base 2 s, cap 1 h, 80 attempts, about 34 h of
+  retries; 0% lost in a simulated 24 h outage.
+- **Lesson.** Compute what a retry schedule actually covers; "exponential" stops being
+  exponential at the cap, and jitter changes the average.
