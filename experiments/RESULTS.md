@@ -52,3 +52,20 @@ Whole run: 5 min 16 s.
 - **Command.** `go test -run XXX -fuzz FuzzVerify -fuzztime 30s ./internal/webhook`
 - **Property.** No header crashes `Verify`, and none passes without the secret.
 - **Result.** 11,492,915 inputs in 30 s, 133 interesting inputs kept by the fuzzer, 0 failures.
+
+## 2026-12-02: experiment 2b, a receiver that fails 30% of requests
+
+- **Command.** `go test -v -run Flaky ./internal/webhook` (part of the normal test suite).
+- **Setup.** 1,000 events to one endpoint. The receiver fails 30% of requests (seeded): 15%
+  before processing, 15% after processing (the response is lost, so ledgr retries an event the
+  receiver already handled). Retry base 1 ms, cap 20 ms, 30 attempts (shrunk so the test runs
+  in under a second; the real settings come from experiment 3).
+
+| events | delivered | dead | requests | requests per event | duplicates the receiver absorbed |
+|---|---|---|---|---|---|
+| 1000 | 1000 | 0 | 1433 | 1.43 | 213 |
+
+**Reading.** 1.43 requests per event is what a 30% failure rate predicts (1 / 0.7 = 1.43). The
+213 duplicates (about 15% of requests, as designed) are why receivers must deduplicate by
+`Ledgr-Event-Id`: at-least-once delivery means a lost response causes a second delivery.
+Every event was processed exactly once by a receiver that deduplicates.
