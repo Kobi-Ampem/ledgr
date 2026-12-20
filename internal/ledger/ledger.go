@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Kobi-Ampem/ledgr/internal/outbox"
 )
 
 // MaxAmount caps one transfer (10 billion GHS in pesewas), so sums of amounts cannot
@@ -255,14 +257,17 @@ func post(ctx context.Context, tx pgx.Tx, clientID string, req TransferRequest) 
 	if err != nil {
 		return t, err
 	}
-	_, err = tx.Exec(ctx, `
+	if _, err = tx.Exec(ctx, `
 		WITH e AS (
 			INSERT INTO entries (transaction_id, account_id, amount_minor)
 			VALUES ($1, $2, -$4::bigint), ($1, $3, $4::bigint)
 			RETURNING account_id, amount_minor)
 		UPDATE accounts a SET balance_minor = a.balance_minor + e.amount_minor
 		FROM e WHERE a.id = e.account_id`,
-		t.ID, req.PayerID, req.PayeeID, req.AmountMinor)
+		t.ID, req.PayerID, req.PayeeID, req.AmountMinor); err != nil {
+		return t, err
+	}
+	_, err = outbox.Emit(ctx, tx, clientID, "transfer.posted", t)
 	return t, err
 }
 
