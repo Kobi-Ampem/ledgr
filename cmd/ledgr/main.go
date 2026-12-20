@@ -14,6 +14,7 @@ import (
 	"github.com/Kobi-Ampem/ledgr/internal/auth"
 	"github.com/Kobi-Ampem/ledgr/internal/db"
 	"github.com/Kobi-Ampem/ledgr/internal/ledger"
+	"github.com/Kobi-Ampem/ledgr/internal/webhook"
 )
 
 const usage = `usage: ledgr <command> [flags]
@@ -57,6 +58,8 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	dsn := dsnFlag(fs)
 	addr := fs.String("addr", "127.0.0.1:8080", "listen address")
+	allowPrivate := fs.Bool("allow-private-webhooks", false,
+		"let webhooks reach loopback and private addresses (local development only)")
 	fs.Parse(args)
 	ctx := context.Background()
 	pool, err := db.Open(ctx, *dsn, 0)
@@ -77,6 +80,8 @@ func serve(args []string) error {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	d := &webhook.Dispatcher{Pool: pool, Log: log, AllowPrivate: *allowPrivate}
+	go d.Run(ctx)
 	log.Info("listening", "addr", *addr)
 	return srv.ListenAndServe()
 }

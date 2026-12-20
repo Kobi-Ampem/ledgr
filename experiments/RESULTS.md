@@ -46,3 +46,94 @@ Whole run: 5 min 16 s.
   after 10 attempts. With so few hot accounts nearly every pair of transfers conflicts. Retries
   with backoff would fail less, but each conflict is still work thrown away.
 - Ordered row locks: no errors, nothing lost, 40 times the throughput. Chosen (decision 0002).
+
+## 2026-12-02: fuzzing the webhook signature parser
+
+- **Command.** `go test -run XXX -fuzz FuzzVerify -fuzztime 30s ./internal/webhook`
+- **Property.** No header crashes `Verify`, and none passes without the secret.
+- **Result.** 11,492,915 inputs in 30 s, 133 interesting inputs kept by the fuzzer, 0 failures.
+
+## 2026-12-02: experiment 2b, a receiver that fails 30% of requests
+
+- **Command.** `go test -v -run Flaky ./internal/webhook` (part of the normal test suite).
+- **Setup.** 1,000 events to one endpoint. The receiver fails 30% of requests (seeded): 15%
+  before processing, 15% after processing (the response is lost, so ledgr retries an event the
+  receiver already handled). Retry base 1 ms, cap 20 ms, 30 attempts (shrunk so the test runs
+  in under a second; the real settings come from experiment 3).
+
+| events | delivered | dead | requests | requests per event | duplicates the receiver absorbed |
+|---|---|---|---|---|---|
+| 1000 | 1000 | 0 | 1433 | 1.43 | 213 |
+
+**Reading.** 1.43 requests per event is what a 30% failure rate predicts (1 / 0.7 = 1.43). The
+213 duplicates (about 15% of requests, as designed) are why receivers must deduplicate by
+`Ledgr-Event-Id`: at-least-once delivery means a lost response causes a second delivery.
+Every event was processed exactly once by a receiver that deduplicates.
+
+## 2026-12-02: experiment 3, webhook retry schedule (base, cap, attempt limit)
+
+- **Command.** `LEDGR_EXPERIMENTS=1 go test -v -run BackoffExperiment ./internal/webhook`
+- **Model.** A simulation with the real `Backoff` function (full jitter: each gap is random
+  between 0 and min(cap, base x 2^(attempt-1))). 5,000 events per row, seeded. Each event is
+  first tried when the receiver's outage starts; every attempt fails during the outage; after
+  it, each attempt succeeds with probability 0.7.
+- **Goal set before running.** Lose nothing when a merchant's server is down for a whole day
+  (24 h); retry a short blip within seconds; do not hammer a server that is down.
+
+**A. Cap** (base 2 s, no attempt limit).
+
+| cap | outage | median delay after recovery | p95 delay after recovery | mean attempts during outage |
+|---|---|---|---|---|
+| 5m0s | 1h0m0s | 2m7s | 7m36s | 31.0 |
+| 5m0s | 12h0m0s | 2m10s | 7m34s | 295.2 |
+| 30m0s | 1h0m0s | 12m11s | 46m1s | 13.5 |
+| 30m0s | 12h0m0s | 12m52s | 46m20s | 57.6 |
+| 1h0m0s | 1h0m0s | 26m34s | 1h32m37s | 12.6 |
+| 1h0m0s | 12h0m0s | 25m35s | 1h30m45s | 34.5 |
+| 2h0m0s | 1h0m0s | 39m11s | 3h1m7s | 12.4 |
+| 2h0m0s | 12h0m0s | 53m6s | 3h10m50s | 23.5 |
+
+**B. Base** (cap 30 min, no attempt limit). Outage 0 s means only the 30% flakiness.
+
+| base | outage | p50 delivered after | p95 delivered after | mean attempts during outage |
+|---|---|---|---|---|
+| 500ms | 0s | 0s | 900ms | 0.0 |
+| 500ms | 1m0s | 41.2s | 6m26s | 8.5 |
+| 2s | 0s | 0s | 3.7s | 0.0 |
+| 2s | 1m0s | 42s | 6m9.2s | 6.5 |
+| 10s | 0s | 0s | 18.3s | 0.0 |
+| 10s | 1m0s | 49.8s | 6m59.4s | 4.4 |
+| 1m0s | 0s | 0s | 1m49.7s | 0.0 |
+| 1m0s | 1m0s | 1m12.5s | 9m33.3s | 2.3 |
+
+**C. Attempt limit** (base 2 s).
+
+| cap | max attempts | outage 6 h | outage 24 h | outage 48 h | median span of all attempts | mean attempts in a 24 h outage |
+|---|---|---|---|---|---|---|
+| 30m0s | 15 | 100.0% | 100.0% | 100.0% | 1h17m0s | 15.0 |
+| 30m0s | 40 | 3.5% | 100.0% | 100.0% | 7h30m0s | 40.0 |
+| 30m0s | 60 | 0.0% | 100.0% | 100.0% | 12h31m0s | 60.0 |
+| 30m0s | 80 | 0.0% | 100.0% | 100.0% | 17h32m0s | 80.0 |
+| 30m0s | 100 | 0.0% | 86.6% | 100.0% | 22h31m0s | 99.5 |
+| 30m0s | 120 | 0.0% | 1.2% | 100.0% | 27h32m0s | 105.3 |
+| 1h0m0s | 15 | 100.0% | 100.0% | 100.0% | 2h4m0s | 15.0 |
+| 1h0m0s | 40 | 0.0% | 100.0% | 100.0% | 14h30m0s | 40.0 |
+| 1h0m0s | 60 | 0.0% | 43.2% | 100.0% | 24h32m0s | 57.5 |
+| 1h0m0s | 80 | 0.0% | 0.0% | 100.0% | 34h32m0s | 58.5 |
+| 1h0m0s | 100 | 0.0% | 0.0% | 90.3% | 44h32m0s | 58.5 |
+| 1h0m0s | 120 | 0.0% | 0.0% | 1.7% | 54h35m0s | 58.5 |
+
+**Reading.**
+- The provisional setting written into the dispatcher before this sweep (cap 30 min, 15
+  attempts) gave up after about 1 h 17 min: any outage longer than that lost every event. With
+  full jitter the average gap is half the ceiling, so covering a day takes far more attempts
+  than "15 doublings" suggests.
+- The cap trades load during an outage against delay after recovery. 5 min: 295 attempts per
+  event in a 12 h outage. 2 h: p95 delay after recovery over 3 h. 30 min and 1 h sit between.
+- To survive 24 h, cap 30 min needs about 120 attempts (and still lost 1.2%), about 105 of them
+  during the outage. Cap 1 h with 80 attempts loses 0% at 24 h with about 58 attempts during it,
+  at the price of a p95 delay of about 1.5 h after recovery (46 min with the 30 min cap).
+- Base: 2 s retries a blip within 3.7 s at p95 with few extra requests; 0.5 s adds attempts for
+  little gain; 60 s makes every blip cost about 2 minutes.
+- **Chosen: base 2 s, cap 1 h, 80 attempts** (schedule spans about 34 h). An event still dead
+  after that stays in `webhook_deliveries` with its last error, for a manual replay.

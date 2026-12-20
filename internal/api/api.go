@@ -19,6 +19,7 @@ import (
 	"github.com/Kobi-Ampem/ledgr/internal/auth"
 	"github.com/Kobi-Ampem/ledgr/internal/idem"
 	"github.com/Kobi-Ampem/ledgr/internal/ledger"
+	"github.com/Kobi-Ampem/ledgr/internal/webhook"
 )
 
 // maxBody caps request bodies; every valid request is far smaller.
@@ -38,6 +39,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/accounts/{id}", s.authed(s.getAccount))
 	mux.Handle("POST /v1/transfers", s.authed(s.createTransfer))
 	mux.Handle("GET /v1/transfers/{id}", s.authed(s.getTransfer))
+	mux.Handle("POST /v1/webhook-endpoints", s.authed(s.createEndpoint))
+	mux.Handle("DELETE /v1/webhook-endpoints/{id}", s.authed(s.deleteEndpoint))
 	return s.logged(mux)
 }
 
@@ -281,4 +284,37 @@ func (s *Server) getTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) createEndpoint(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	e, err := webhook.CreateEndpoint(r.Context(), s.Pool, clientFrom(r.Context()).ID, req.URL)
+	var bad *webhook.InvalidURLError
+	if errors.As(err, &bad) {
+		writeProblem(w, http.StatusUnprocessableEntity, "invalid", "Request not allowed", bad.Reason)
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, e)
+}
+
+func (s *Server) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
+	err := webhook.DeactivateEndpoint(r.Context(), s.Pool, clientFrom(r.Context()).ID, r.PathValue("id"))
+	if errors.Is(err, webhook.ErrNotFound) {
+		writeProblem(w, http.StatusNotFound, "not-found", "Not found", "")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

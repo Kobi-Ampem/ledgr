@@ -46,3 +46,30 @@ Real bugs (symptom, root cause, fix, lesson) and failed ideas (with numbers), ne
   commit (the second claim must lose) or roll back (the second claim must win).
 - **Lesson.** A concurrency test that passes quickly may simply not be concurrent. Force the
   interleaving you care about.
+
+## 2 Dec 2026: integer overflow in the backoff ceiling
+
+- **Symptom.** `TestBackoff` failed at attempt 35: `32.785871345s outside [0,
+  -351909h41m29.709551616s]`.
+- **Root cause.** The ceiling is `base * 2^(attempt-1)`, computed as a shift on a
+  `time.Duration` (an int64 of nanoseconds). With a 1 s base, `1s << 34` passes the int64 range
+  and wraps to a negative number. This time the overflow was in the test's own expected value;
+  the dispatcher guarded with "shift at most 40, keep the result only if it is positive and
+  under the cap", which only worked because of which numbers happen to wrap where.
+- **Fix.** Shift only when the result cannot pass the cap: `shift < 63 && base <= cap >> shift`.
+  No overflow is possible on either side, whatever base and cap are configured. The test now
+  checks 200 attempts with a ceiling it computes without shifting past the cap.
+- **Lesson.** Retry counts grow without anyone watching; any formula with `2^attempt` needs a
+  bound that is checked before the arithmetic, not after.
+
+## 2 Dec 2026: failed idea, 15 retry attempts "with exponential backoff"
+
+- **What I tried.** The first dispatcher used base 2 s, cap 30 min, 15 attempts, picked by feel:
+  15 doublings of 2 s is far more than a day.
+- **Numbers.** Experiment 3 showed the 15 attempts span about 1 h 17 min (median), because the
+  doubling hits the cap after 10 attempts and full jitter halves every gap on average. A
+  receiver down for 6 h lost 100% of its events.
+- **Fix.** Settings chosen from the sweep: base 2 s, cap 1 h, 80 attempts, about 34 h of
+  retries; 0% lost in a simulated 24 h outage.
+- **Lesson.** Compute what a retry schedule actually covers; "exponential" stops being
+  exponential at the cap, and jitter changes the average.
