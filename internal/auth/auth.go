@@ -26,6 +26,9 @@ type Client struct {
 	ID      string
 	Name    string
 	IsAdmin bool
+	// Rate limit overrides; nil means the server's default.
+	RatePerSec *float64
+	Burst      *int
 }
 
 func hash(key string) []byte {
@@ -50,8 +53,8 @@ func Lookup(ctx context.Context, pool *pgxpool.Pool, key string) (Client, error)
 		return Client{}, ErrUnknownKey
 	}
 	var c Client
-	err := pool.QueryRow(ctx, `SELECT id, name, is_admin FROM clients WHERE key_hash = $1`,
-		hash(key)).Scan(&c.ID, &c.Name, &c.IsAdmin)
+	err := pool.QueryRow(ctx, `SELECT id, name, is_admin, rate_per_sec, burst FROM clients
+		WHERE key_hash = $1`, hash(key)).Scan(&c.ID, &c.Name, &c.IsAdmin, &c.RatePerSec, &c.Burst)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrUnknownKey
 	}

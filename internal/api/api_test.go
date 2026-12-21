@@ -22,10 +22,11 @@ import (
 func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
 type env struct {
-	t    testing.TB
-	srv  *httptest.Server
-	pool *pgxpool.Pool
-	key  string // a normal client's key
+	t      testing.TB
+	server *Server
+	srv    *httptest.Server
+	pool   *pgxpool.Pool
+	key    string // a normal client's key
 }
 
 func newEnv(t testing.TB) *env {
@@ -39,7 +40,7 @@ func newEnv(t testing.TB) *env {
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	e := &env{t: t, srv: srv, pool: pool}
+	e := &env{t: t, server: s, srv: srv, pool: pool}
 	e.key = e.client(false)
 	return e
 }

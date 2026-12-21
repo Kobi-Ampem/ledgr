@@ -14,6 +14,8 @@ import (
 	"github.com/Kobi-Ampem/ledgr/internal/auth"
 	"github.com/Kobi-Ampem/ledgr/internal/db"
 	"github.com/Kobi-Ampem/ledgr/internal/ledger"
+	"github.com/Kobi-Ampem/ledgr/internal/ratelimit"
+	"github.com/Kobi-Ampem/ledgr/internal/scorer"
 	"github.com/Kobi-Ampem/ledgr/internal/webhook"
 )
 
@@ -60,6 +62,12 @@ func serve(args []string) error {
 	addr := fs.String("addr", "127.0.0.1:8080", "listen address")
 	allowPrivate := fs.Bool("allow-private-webhooks", false,
 		"let webhooks reach loopback and private addresses (local development only)")
+	// Defaults from experiment 4: absorbs a merchant's queue flushing after a 90 s network
+	// drop, and holds a runaway retry loop to 10 requests per second.
+	rate := fs.Float64("rate", 10, "default requests per second per client")
+	burst := fs.Int("burst", 200, "default burst per client")
+	scorerURL := fs.String("scorer-url", os.Getenv("LEDGR_SCORER_URL"),
+		"fraud scorer endpoint, for example http://localhost:8000/v1/score (empty: allow all)")
 	fs.Parse(args)
 	ctx := context.Background()
 	pool, err := db.Open(ctx, *dsn, 0)
@@ -71,7 +79,11 @@ func serve(args []string) error {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	s := &api.Server{Pool: pool, Ledger: ledger.New(pool), Log: log}
+	s := &api.Server{Pool: pool, Ledger: ledger.New(pool), Log: log,
+		Limiter: &ratelimit.Limiter{}, DefaultLimit: ratelimit.Limit{Rate: *rate, Burst: float64(*burst)}}
+	if *scorerURL != "" {
+		s.Scorer = &scorer.HTTP{URL: *scorerURL}
+	}
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           s.Handler(),
