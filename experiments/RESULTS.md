@@ -137,3 +137,46 @@ Every event was processed exactly once by a receiver that deduplicates.
   little gain; 60 s makes every blip cost about 2 minutes.
 - **Chosen: base 2 s, cap 1 h, 80 attempts** (schedule spans about 34 h). An event still dead
   after that stays in `webhook_deliveries` with its last error, for a manual replay.
+
+## 2026-12-02: experiment 4, default rate limit (rate and burst)
+
+- **Command.** `LEDGR_EXPERIMENTS=1 go test -v -run RateBurst ./internal/ratelimit`
+- **Model.** The real `Limiter` with simulated time. The workload is an assumption, not
+  measured traffic. **Honest client**: a merchant backend averaging 2 requests/s (Poisson) over
+  8 hours; every 5 minutes on average its network drops for 10 to 90 s, and the queued requests
+  are all sent the moment it returns. A refused request is retried after `Retry-After` (whole
+  seconds, as the API sends it). **Buggy client**: a retry loop sending 200 requests/s for 60 s
+  and ignoring `Retry-After`.
+- **First attempt hung** (simulated time stopped): it exposed the `Retry-After: 0` bug in
+  `docs/LOG.md`. These numbers are from the run after the fix.
+
+| rate/s | burst | honest refused at least once | p99 extra delay | max extra delay | buggy client admitted in 60 s | first second |
+|---|---|---|---|---|---|---|
+| 5 | 10 | 12.91% | 41s | 1m3s | 309 | 14 |
+| 5 | 20 | 11.48% | 38s | 59s | 319 | 24 |
+| 5 | 50 | 7.69% | 28s | 51s | 349 | 54 |
+| 5 | 100 | 3.34% | 12s | 33s | 399 | 104 |
+| 5 | 200 | 0.01% | 0s | 2s | 499 | 200 |
+| 10 | 10 | 11.68% | 16s | 24s | 609 | 19 |
+| 10 | 20 | 10.36% | 15s | 23s | 619 | 29 |
+| 10 | 50 | 6.84% | 11s | 19s | 649 | 59 |
+| 10 | 100 | 2.98% | 5s | 13s | 699 | 109 |
+| 10 | 200 | 0.01% | 0s | 1s | 799 | 200 |
+| 20 | 10 | 11.51% | 13s | 20s | 1209 | 29 |
+| 20 | 20 | 10.15% | 7s | 11s | 1219 | 39 |
+| 20 | 50 | 6.71% | 5s | 9s | 1249 | 69 |
+| 20 | 100 | 2.92% | 2s | 6s | 1299 | 119 |
+| 20 | 200 | 0.01% | 0s | 1s | 1399 | 200 |
+
+**Reading.**
+- The burst decides whether a reconnect flush gets through. A 90 s drop at 2 requests/s queues
+  about 180 requests; with burst 100 or less, 3 to 13% of honest requests are refused at least
+  once and wait up to a minute. With burst 200 the flush fits: 0.01% refused, at most 1 to 2 s.
+- The rate decides how fast a backlog drains and what a runaway client can do: at 5/s the
+  honest client waits up to a minute after a refusal; at 20/s a buggy client gets 1,399
+  requests into the database per minute.
+- **Chosen: rate 10/s, burst 200.** Honest client: 0.01% refused, max 1 s extra. Buggy client:
+  799 of 12,000 requests admitted in 60 s (93% blocked), 200 of them in the first second, which
+  is well inside what the ledger handles (experiment 1: 4,598 transfers/s).
+- Per-client overrides (`clients.rate_per_sec`, `clients.burst`) exist for merchants whose
+  traffic does not fit this model.

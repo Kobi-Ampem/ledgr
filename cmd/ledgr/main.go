@@ -61,8 +61,10 @@ func serve(args []string) error {
 	addr := fs.String("addr", "127.0.0.1:8080", "listen address")
 	allowPrivate := fs.Bool("allow-private-webhooks", false,
 		"let webhooks reach loopback and private addresses (local development only)")
-	rate := fs.Float64("rate", 10, "default requests per second per client (provisional)")
-	burst := fs.Int("burst", 20, "default burst per client (provisional)")
+	// Defaults from experiment 4: absorbs a merchant's queue flushing after a 90 s network
+	// drop, and holds a runaway retry loop to 10 requests per second.
+	rate := fs.Float64("rate", 10, "default requests per second per client")
+	burst := fs.Int("burst", 200, "default burst per client")
 	fs.Parse(args)
 	ctx := context.Background()
 	pool, err := db.Open(ctx, *dsn, 0)
