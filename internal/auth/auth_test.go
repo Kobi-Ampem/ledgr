@@ -28,7 +28,7 @@ func TestCreateAndLookup(t *testing.T) {
 		t.Fatalf("key %q", key)
 	}
 	got, err := Lookup(ctx, pool, key)
-	if err != nil || got != c {
+	if err != nil || got.ID != c.ID || got.Name != c.Name || got.IsAdmin != c.IsAdmin {
 		t.Fatalf("lookup %+v, %v; want %+v", got, err, c)
 	}
 	for _, bad := range []string{"", "lk_", key + "x", "xx" + key[2:], strings.ToUpper(key)} {

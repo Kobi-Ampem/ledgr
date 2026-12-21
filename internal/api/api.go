@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/Kobi-Ampem/ledgr/internal/auth"
 	"github.com/Kobi-Ampem/ledgr/internal/idem"
 	"github.com/Kobi-Ampem/ledgr/internal/ledger"
+	"github.com/Kobi-Ampem/ledgr/internal/ratelimit"
 	"github.com/Kobi-Ampem/ledgr/internal/webhook"
 )
 
@@ -29,6 +32,11 @@ type Server struct {
 	Pool   *pgxpool.Pool
 	Ledger *ledger.Store
 	Log    *slog.Logger
+
+	// Limiter, if set, limits each client's requests; DefaultLimit applies unless the client
+	// has its own.
+	Limiter      *ratelimit.Limiter
+	DefaultLimit ratelimit.Limit
 }
 
 // Handler returns the routes, wrapped in panic recovery and request logging.
@@ -67,8 +75,28 @@ func (s *Server) authed(h http.HandlerFunc) http.Handler {
 			s.internal(w, r, err)
 			return
 		}
+		if s.Limiter != nil {
+			if ok, wait := s.Limiter.Allow(c.ID, s.limitFor(c)); !ok {
+				// Whole seconds, rounded up, so a client that waits exactly this long gets in.
+				w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+				writeProblem(w, http.StatusTooManyRequests, "rate-limited", "Too many requests",
+					"slow down and retry after the Retry-After header's seconds")
+				return
+			}
+		}
 		h(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c)))
 	})
+}
+
+func (s *Server) limitFor(c auth.Client) ratelimit.Limit {
+	lim := s.DefaultLimit
+	if c.RatePerSec != nil {
+		lim.Rate = *c.RatePerSec
+	}
+	if c.Burst != nil {
+		lim.Burst = float64(*c.Burst)
+	}
+	return lim
 }
 
 type statusWriter struct {
