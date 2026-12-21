@@ -22,6 +22,7 @@ import (
 	"github.com/Kobi-Ampem/ledgr/internal/idem"
 	"github.com/Kobi-Ampem/ledgr/internal/ledger"
 	"github.com/Kobi-Ampem/ledgr/internal/ratelimit"
+	"github.com/Kobi-Ampem/ledgr/internal/scorer"
 	"github.com/Kobi-Ampem/ledgr/internal/webhook"
 )
 
@@ -37,6 +38,9 @@ type Server struct {
 	// has its own.
 	Limiter      *ratelimit.Limiter
 	DefaultLimit ratelimit.Limit
+
+	// Scorer decides whether a transfer posts, waits for review or is rejected. Nil allows all.
+	Scorer scorer.Scorer
 }
 
 // Handler returns the routes, wrapped in panic recovery and request logging.
@@ -47,6 +51,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/accounts/{id}", s.authed(s.getAccount))
 	mux.Handle("POST /v1/transfers", s.authed(s.createTransfer))
 	mux.Handle("GET /v1/transfers/{id}", s.authed(s.getTransfer))
+	mux.Handle("POST /v1/transfers/{id}/approve", s.authed(s.admin(s.approve)))
+	mux.Handle("POST /v1/transfers/{id}/reject", s.authed(s.admin(s.reject)))
 	mux.Handle("POST /v1/webhook-endpoints", s.authed(s.createEndpoint))
 	mux.Handle("DELETE /v1/webhook-endpoints/{id}", s.authed(s.deleteEndpoint))
 	return s.logged(mux)
@@ -232,20 +238,33 @@ func (s *Server) createTransfer(w http.ResponseWriter, r *http.Request) {
 	if s.replay(w, r, c.ID, key, hash) {
 		return
 	}
+	// Score before taking any lock: the scorer may take up to its timeout (decision 0004).
+	id := ledger.NewID()
+	d, scored, err := s.score(ctx, c.ID, id, req)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	var (
 		claimed bool
 		status  int
 		body    []byte
 		txnID   *string
 	)
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		var err error
 		if claimed, err = idem.Claim(ctx, tx, c.ID, key, hash); err != nil || !claimed {
 			return err
 		}
-		t, err := ledger.PostTx(ctx, tx, c.ID, req)
+		t, err := ledger.CreateTx(ctx, tx, c.ID, id, req, verdictStatus[d.Decision])
 		switch p, refused := refusal(err); {
 		case err == nil:
+			if scored {
+				if err := ledger.SaveScoreTx(ctx, tx, t.ID, d.Score, string(d.Decision),
+					d.Threshold, d.ModelVersion, d.Reasons); err != nil {
+					return err
+				}
+			}
 			status, txnID = http.StatusCreated, &t.ID
 			body, _ = json.Marshal(t)
 		case refused:
@@ -267,6 +286,71 @@ func (s *Server) createTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send(w, status, body, txnID, false)
+}
+
+var verdictStatus = map[scorer.Verdict]ledger.Status{
+	scorer.Allow:  ledger.Posted,
+	scorer.Review: ledger.PendingReview,
+	scorer.Block:  ledger.Rejected,
+}
+
+// score builds the transaction.created event from unlocked balances and asks the scorer.
+// If an account does not exist, nothing is scored (scored is false) and posting refuses it.
+func (s *Server) score(ctx context.Context, clientID, id string, req ledger.TransferRequest) (scorer.Decision, bool, error) {
+	allow := scorer.Decision{TxnID: id, Decision: scorer.Allow}
+	if s.Scorer == nil {
+		return allow, false, nil
+	}
+	payer, payee, err := s.Ledger.Snapshot(ctx, clientID, req)
+	if ledger.IsRefusal(err) {
+		return allow, false, nil
+	}
+	if err != nil {
+		return allow, false, err
+	}
+	e := scorer.Event{
+		EventID: ledger.NewID(), TxnID: id, CreatedAt: time.Now().UTC(), Type: string(req.Type),
+		AmountMinor: req.AmountMinor, Currency: "GHS",
+		Payer: scorer.Party{AccountID: payer.ID, BalanceBeforeMinor: payer.BalanceMinor,
+			BalanceAfterMinor: payer.BalanceMinor - req.AmountMinor},
+		Payee: scorer.Party{AccountID: payee.ID, BalanceBeforeMinor: payee.BalanceMinor,
+			BalanceAfterMinor: payee.BalanceMinor + req.AmountMinor},
+	}
+	return scorer.Decide(ctx, s.Scorer, e), true, nil
+}
+
+// admin lets only operator clients through.
+func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !clientFrom(r.Context()).IsAdmin {
+			writeProblem(w, http.StatusForbidden, "forbidden", "Operators only", "")
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
+	s.decided(w, r, s.Ledger.Approve)
+}
+
+func (s *Server) reject(w http.ResponseWriter, r *http.Request) {
+	s.decided(w, r, s.Ledger.Reject)
+}
+
+func (s *Server) decided(w http.ResponseWriter, r *http.Request,
+	f func(context.Context, string) (ledger.Transaction, error)) {
+	t, err := f(r.Context(), r.PathValue("id"))
+	if errors.Is(err, ledger.ErrNotPending) {
+		writeProblem(w, http.StatusConflict, "not-pending", "Already decided",
+			"only a transfer pending review can be approved or rejected")
+		return
+	}
+	if err != nil {
+		s.ledgerError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
 }
 
 // replay sends the stored response for key, if there is one. A stored key with a different

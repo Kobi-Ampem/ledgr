@@ -237,6 +237,24 @@ func lockPair(ctx context.Context, tx pgx.Tx, clientID, payer, payee string) (p,
 
 // post does the work of Post inside a caller's transaction.
 func post(ctx context.Context, tx pgx.Tx, clientID string, req TransferRequest) (Transaction, error) {
+	return create(ctx, tx, clientID, "", req, Posted)
+}
+
+// CreateTx records a validated transfer with the given status inside the caller's
+// transaction: Posted moves the money now; PendingReview and Rejected record it without
+// entries. id may be empty (the database picks one) or a UUID chosen earlier, for example to
+// score the transfer before it exists. Like PostTx, it writes nothing on a refusal.
+func CreateTx(ctx context.Context, tx pgx.Tx, clientID, id string, req TransferRequest, status Status) (Transaction, error) {
+	if err := req.Validate(); err != nil {
+		return Transaction{}, err
+	}
+	if id != "" && !ValidID(id) {
+		return Transaction{}, invalid("transaction id must be a UUID")
+	}
+	return create(ctx, tx, clientID, id, req, status)
+}
+
+func create(ctx context.Context, tx pgx.Tx, clientID, id string, req TransferRequest, status Status) (Transaction, error) {
 	payer, payee, err := lockPair(ctx, tx, clientID, req.PayerID, req.PayeeID)
 	if err != nil {
 		return Transaction{}, err
@@ -246,29 +264,52 @@ func post(ctx context.Context, tx pgx.Tx, clientID string, req TransferRequest) 
 		return Transaction{}, invalid("%s goes from a %s account to a %s account, not %s to %s",
 			req.Type, kinds[0], kinds[1], payer.Kind, payee.Kind)
 	}
-	if payer.MinBalanceMinor != nil && payer.BalanceMinor-req.AmountMinor < *payer.MinBalanceMinor {
+	// Checked for every status: a transfer that could not be paid is refused, not reviewed.
+	if !covers(payer, req.AmountMinor) {
 		return Transaction{}, ErrInsufficientFunds
 	}
 	t, err := scanTxn(tx.QueryRow(ctx, `INSERT INTO transactions
-		(client_id, type, status, amount_minor, payer_id, payee_id, reference, posted_at)
-		VALUES ($1, $2, 'posted', $3, $4, $5, $6, now())
+		(id, client_id, type, status, amount_minor, payer_id, payee_id, reference, posted_at)
+		VALUES (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8,
+		        CASE WHEN $4 = 'posted' THEN now() END)
 		RETURNING `+txnCols,
-		clientID, req.Type, req.AmountMinor, req.PayerID, req.PayeeID, req.Reference))
+		nullIfEmpty(id), clientID, req.Type, status, req.AmountMinor, req.PayerID, req.PayeeID,
+		req.Reference))
 	if err != nil {
 		return t, err
 	}
-	if _, err = tx.Exec(ctx, `
+	if status == Posted {
+		if err := writeEntries(ctx, tx, t); err != nil {
+			return t, err
+		}
+	}
+	_, err = outbox.Emit(ctx, tx, clientID, "transfer."+string(status), t)
+	return t, err
+}
+
+func covers(payer Account, amount int64) bool {
+	return payer.MinBalanceMinor == nil || payer.BalanceMinor-amount >= *payer.MinBalanceMinor
+}
+
+func nullIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// writeEntries writes a transaction's two entries and updates both cached balances. The
+// caller holds both accounts' locks.
+func writeEntries(ctx context.Context, tx pgx.Tx, t Transaction) error {
+	_, err := tx.Exec(ctx, `
 		WITH e AS (
 			INSERT INTO entries (transaction_id, account_id, amount_minor)
 			VALUES ($1, $2, -$4::bigint), ($1, $3, $4::bigint)
 			RETURNING account_id, amount_minor)
 		UPDATE accounts a SET balance_minor = a.balance_minor + e.amount_minor
 		FROM e WHERE a.id = e.account_id`,
-		t.ID, req.PayerID, req.PayeeID, req.AmountMinor); err != nil {
-		return t, err
-	}
-	_, err = outbox.Emit(ctx, tx, clientID, "transfer.posted", t)
-	return t, err
+		t.ID, t.PayerID, t.PayeeID, t.AmountMinor)
+	return err
 }
 
 const txnCols = `id, type, status, amount_minor, currency, payer_id, payee_id, reference,
