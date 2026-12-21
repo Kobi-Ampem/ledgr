@@ -78,7 +78,8 @@ func (s *Server) authed(h http.HandlerFunc) http.Handler {
 		if s.Limiter != nil {
 			if ok, wait := s.Limiter.Allow(c.ID, s.limitFor(c)); !ok {
 				// Whole seconds, rounded up, so a client that waits exactly this long gets in.
-				w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+				secs := max(1, int(math.Ceil(wait.Seconds())))
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
 				writeProblem(w, http.StatusTooManyRequests, "rate-limited", "Too many requests",
 					"slow down and retry after the Retry-After header's seconds")
 				return

@@ -91,3 +91,17 @@ func TestConcurrentUseTakesExactlyBurst(t *testing.T) {
 		t.Fatalf("%d allowed from a bucket of 100", allowed)
 	}
 }
+
+// A refill that lands a hair under one token (0.999999999 after 333,333,333 ns at 3 per
+// second) must still report a positive wait, or the API would send "Retry-After: 0" to a
+// client that will be refused again.
+func TestWaitIsNeverZero(t *testing.T) {
+	l, c := newLimiter()
+	lim := Limit{Rate: 3, Burst: 1}
+	l.Allow("a", lim)
+	c.advance(333_333_333 * time.Nanosecond)
+	ok, wait := l.Allow("a", lim)
+	if ok || wait <= 0 {
+		t.Fatalf("ok %v, wait %v; want refused with a positive wait", ok, wait)
+	}
+}

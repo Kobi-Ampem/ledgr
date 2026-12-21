@@ -73,3 +73,19 @@ Real bugs (symptom, root cause, fix, lesson) and failed ideas (with numbers), ne
   retries; 0% lost in a simulated 24 h outage.
 - **Lesson.** Compute what a retry schedule actually covers; "exponential" stops being
   exponential at the cap, and jitter changes the average.
+
+## 2 Dec 2026: the rate limiter could answer "Retry-After: 0"
+
+- **Symptom.** The rate-limit simulation (experiment 4) never finished. Instrumented, simulated
+  time stopped at 2 min 50.476 s while one request was refused and re-queued over a million
+  times.
+- **Root cause.** Tokens are a float. A refill can land a hair under one token (with 3 per
+  second, 333,333,333 ns gives 0.999999999). The request is refused, and the wait
+  `(1 - tokens) / rate` is a fraction of a nanosecond, which the conversion to `time.Duration`
+  truncated to 0. The API would have sent `Retry-After: 0`, and a client obeying it would
+  retry at once and be refused again. The simulated client did exactly that, forever.
+- **Fix.** Round the wait up to the next nanosecond, and never send a `Retry-After` below
+  1 second. `TestWaitIsNeverZero` reproduces the exact case (it failed with `wait 0s` before the
+  fix). The sweep then ran in 1 s.
+- **Lesson.** Truncating float-to-integer conversions turn "almost" into "zero". Anything that
+  tells a client when to come back must round up.

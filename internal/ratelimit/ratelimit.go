@@ -57,7 +57,9 @@ func (l *Limiter) Allow(key string, lim Limit) (bool, time.Duration) {
 		b.tokens--
 		return true, 0
 	}
-	wait := time.Duration((1 - b.tokens) / lim.Rate * float64(time.Second))
+	// Round up: a bucket a hair under one token (floating-point refill) needs a fraction of
+	// a nanosecond, which truncating would turn into a wait of 0.
+	wait := time.Duration(math.Ceil((1 - b.tokens) / lim.Rate * float64(time.Second)))
 	return false, wait
 }
 
