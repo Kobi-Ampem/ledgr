@@ -4,11 +4,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/Kobi-Ampem/ledgr/internal/api"
@@ -76,7 +80,9 @@ func serve(args []string) error {
 	scorerURL := fs.String("scorer-url", os.Getenv("LEDGR_SCORER_URL"),
 		"fraud scorer endpoint, for example http://localhost:8000/v1/score (empty: allow all)")
 	fs.Parse(args)
-	ctx := context.Background()
+	// SIGTERM is what Docker and systemd send to stop a service.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	pool, err := db.Open(ctx, *dsn, int32(*poolSize))
 	if err != nil {
 		return err
@@ -100,9 +106,43 @@ func serve(args []string) error {
 		IdleTimeout:       60 * time.Second,
 	}
 	d := &webhook.Dispatcher{Pool: pool, Log: log, AllowPrivate: *allowPrivate}
-	go d.Run(ctx)
-	log.Info("listening", "addr", *addr)
-	return srv.ListenAndServe()
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	log.Info("listening", "addr", ln.Addr().String())
+	return serveUntil(ctx, srv, ln, d, log)
+}
+
+// serveUntil serves until ctx is cancelled, then shuts down gracefully: it stops accepting,
+// lets requests in flight finish (up to 20 s), and lets the dispatcher record the outcome of
+// the round it is sending before returning.
+func serveUntil(ctx context.Context, srv *http.Server, ln net.Listener, d *webhook.Dispatcher, log *slog.Logger) error {
+	dctx, stopDispatch := context.WithCancel(context.WithoutCancel(ctx))
+	dispatched := make(chan struct{})
+	go func() {
+		defer close(dispatched)
+		d.Run(dctx)
+	}()
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+
+	var err error
+	select {
+	case err = <-served: // the listener failed
+	case <-ctx.Done():
+		log.Info("shutting down")
+		sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err = srv.Shutdown(sctx)
+		<-served
+	}
+	stopDispatch()
+	<-dispatched
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	return err
 }
 
 func migrate(args []string) error {
