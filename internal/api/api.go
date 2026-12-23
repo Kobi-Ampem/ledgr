@@ -43,20 +43,34 @@ type Server struct {
 	Scorer scorer.Scorer
 }
 
+type route struct {
+	pattern string // method and path, as http.ServeMux reads them
+	handler http.Handler
+}
+
+// routes is every endpoint; docs/openapi.yaml must list exactly these (TestSpecMatchesRoutes).
+func (s *Server) routes() []route {
+	return []route{
+		{"GET /healthz", http.HandlerFunc(s.healthz)},
+		{"POST /v1/accounts", s.authed(s.openAccount)},
+		{"GET /v1/accounts/{id}", s.authed(s.getAccount)},
+		{"GET /v1/accounts/{id}/entries", s.authed(s.listEntries)},
+		{"POST /v1/transfers", s.authed(s.createTransfer)},
+		{"GET /v1/transfers/{id}", s.authed(s.getTransfer)},
+		{"POST /v1/transfers/{id}/approve", s.authed(s.admin(s.approve))},
+		{"POST /v1/transfers/{id}/reject", s.authed(s.admin(s.reject))},
+		{"GET /v1/admin/reconcile", s.authed(s.admin(s.reconcile))},
+		{"POST /v1/webhook-endpoints", s.authed(s.createEndpoint)},
+		{"DELETE /v1/webhook-endpoints/{id}", s.authed(s.deleteEndpoint)},
+	}
+}
+
 // Handler returns the routes, wrapped in panic recovery and request logging.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", s.healthz)
-	mux.Handle("POST /v1/accounts", s.authed(s.openAccount))
-	mux.Handle("GET /v1/accounts/{id}", s.authed(s.getAccount))
-	mux.Handle("GET /v1/accounts/{id}/entries", s.authed(s.listEntries))
-	mux.Handle("POST /v1/transfers", s.authed(s.createTransfer))
-	mux.Handle("GET /v1/transfers/{id}", s.authed(s.getTransfer))
-	mux.Handle("POST /v1/transfers/{id}/approve", s.authed(s.admin(s.approve)))
-	mux.Handle("POST /v1/transfers/{id}/reject", s.authed(s.admin(s.reject)))
-	mux.Handle("GET /v1/admin/reconcile", s.authed(s.admin(s.reconcile)))
-	mux.Handle("POST /v1/webhook-endpoints", s.authed(s.createEndpoint))
-	mux.Handle("DELETE /v1/webhook-endpoints/{id}", s.authed(s.deleteEndpoint))
+	for _, rt := range s.routes() {
+		mux.Handle(rt.pattern, rt.handler)
+	}
 	return s.logged(mux)
 }
 
