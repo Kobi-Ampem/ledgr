@@ -49,6 +49,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.Handle("POST /v1/accounts", s.authed(s.openAccount))
 	mux.Handle("GET /v1/accounts/{id}", s.authed(s.getAccount))
+	mux.Handle("GET /v1/accounts/{id}/entries", s.authed(s.listEntries))
 	mux.Handle("POST /v1/transfers", s.authed(s.createTransfer))
 	mux.Handle("GET /v1/transfers/{id}", s.authed(s.getTransfer))
 	mux.Handle("POST /v1/transfers/{id}/approve", s.authed(s.admin(s.approve)))
@@ -430,4 +431,23 @@ func (s *Server) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) listEntries(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			writeProblem(w, http.StatusUnprocessableEntity, "invalid", "Request not allowed", "limit must be a number")
+			return
+		}
+		limit = n
+	}
+	page, err := s.Ledger.Entries(r.Context(), clientFrom(r.Context()).ID, r.PathValue("id"),
+		r.URL.Query().Get("cursor"), limit)
+	if err != nil {
+		s.ledgerError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
