@@ -70,11 +70,14 @@ func serve(args []string) error {
 	// drop, and holds a runaway retry loop to 10 requests per second.
 	rate := fs.Float64("rate", 10, "default requests per second per client")
 	burst := fs.Int("burst", 200, "default burst per client")
+	// 16 from experiment 5: the most throughput with hot accounts, and more connections only
+	// queue on row locks inside Postgres, where tail latency grows.
+	poolSize := fs.Int("pool", 16, "database connections")
 	scorerURL := fs.String("scorer-url", os.Getenv("LEDGR_SCORER_URL"),
 		"fraud scorer endpoint, for example http://localhost:8000/v1/score (empty: allow all)")
 	fs.Parse(args)
 	ctx := context.Background()
-	pool, err := db.Open(ctx, *dsn, 0)
+	pool, err := db.Open(ctx, *dsn, int32(*poolSize))
 	if err != nil {
 		return err
 	}
