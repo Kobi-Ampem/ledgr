@@ -54,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/transfers/{id}", s.authed(s.getTransfer))
 	mux.Handle("POST /v1/transfers/{id}/approve", s.authed(s.admin(s.approve)))
 	mux.Handle("POST /v1/transfers/{id}/reject", s.authed(s.admin(s.reject)))
+	mux.Handle("GET /v1/admin/reconcile", s.authed(s.admin(s.reconcile)))
 	mux.Handle("POST /v1/webhook-endpoints", s.authed(s.createEndpoint))
 	mux.Handle("DELETE /v1/webhook-endpoints/{id}", s.authed(s.deleteEndpoint))
 	return s.logged(mux)
@@ -450,4 +451,20 @@ func (s *Server) listEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// reconcile answers 200 when the books are right and 500 with the same report when not, so
+// a plain HTTP monitor can alert on it.
+func (s *Server) reconcile(w http.ResponseWriter, r *http.Request) {
+	rep, err := s.Ledger.Reconcile(r.Context())
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if !rep.OK {
+		status = http.StatusInternalServerError
+		s.Log.Error("reconciliation failed", "report", rep)
+	}
+	writeJSON(w, status, rep)
 }

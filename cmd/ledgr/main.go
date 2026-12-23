@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -25,6 +26,7 @@ commands:
   serve          run the HTTP API and the webhook dispatcher
   migrate        apply database migrations
   create-client  create an API client and print its key once
+  reconcile      check every bookkeeping invariant; exit 1 if any fails
 
 The database comes from -dsn or the LEDGR_DSN environment variable.
 `
@@ -42,6 +44,8 @@ func main() {
 		err = migrate(os.Args[2:])
 	case "create-client":
 		err = createClient(os.Args[2:])
+	case "reconcile":
+		err = reconcile(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "ledgr: unknown command %q\n\n%s", os.Args[1], usage)
 		os.Exit(2)
@@ -135,5 +139,27 @@ func createClient(args []string) error {
 		return err
 	}
 	fmt.Printf("client %s (%s)\nAPI key, shown once: %s\n", c.ID, c.Name, key)
+	return nil
+}
+
+func reconcile(args []string) error {
+	fs := flag.NewFlagSet("reconcile", flag.ExitOnError)
+	dsn := dsnFlag(fs)
+	fs.Parse(args)
+	ctx := context.Background()
+	pool, err := db.Open(ctx, *dsn, 2)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	rep, err := ledger.New(pool).Reconcile(ctx)
+	if err != nil {
+		return err
+	}
+	out, _ := json.MarshalIndent(rep, "", "  ")
+	fmt.Println(string(out))
+	if !rep.OK {
+		return fmt.Errorf("reconciliation failed")
+	}
 	return nil
 }

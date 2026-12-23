@@ -127,3 +127,15 @@ func TestReplayDoesNotScoreAgain(t *testing.T) {
 		t.Fatalf("scorer called %d times", n)
 	}
 }
+
+func TestReconcileEndpoint(t *testing.T) {
+	e := newEnv(t)
+	e.fund(e.key, 100)
+	if r := e.do("GET", "/v1/admin/reconcile", e.key, nil, nil, nil); r.StatusCode != 403 {
+		t.Fatalf("non-operator: %d", r.StatusCode)
+	}
+	var rep ledger.Report
+	if r := e.do("GET", "/v1/admin/reconcile", e.client(true), nil, nil, &rep); r.StatusCode != 200 || !rep.OK {
+		t.Fatalf("%d %+v", r.StatusCode, rep)
+	}
+}
