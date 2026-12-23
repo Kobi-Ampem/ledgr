@@ -16,3 +16,10 @@ jobs:
       # The runner image ships PostgreSQL; the tests start their own throwaway cluster.
       - name: Vet and test with the race detector
         run: make vet race
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the container image
+        run: docker build -t ledgr .

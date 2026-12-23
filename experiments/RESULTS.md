@@ -180,3 +180,46 @@ Every event was processed exactly once by a receiver that deduplicates.
   is well inside what the ledger handles (experiment 1: 4,598 transfers/s).
 - Per-client overrides (`clients.rate_per_sec`, `clients.burst`) exist for merchants whose
   traffic does not fit this model.
+
+## 2026-12-02: experiment 5, connection pool size, throughput and latency
+
+- **Command.** `experiments/pool_sweep.sh "<sizes>" <users> 20000 50`: for each pool size, a
+  fresh PostgreSQL 17 (**fsync on**, shared_buffers 128 MB), `ledgr serve` with the rate limit
+  lifted, and `loadgen` sending 20,000 TRANSFERs from 50 concurrent clients over HTTP, each with
+  its own Idempotency-Key, then `ledgr reconcile`.
+- **Machine.** This laptop (12 threads, about 2.5 GB RAM free); Postgres, ledgr and the load
+  generator all share it, so absolute numbers are a floor, not a server benchmark. Latency is
+  measured by the client and includes HTTP, auth, idempotency, locking and a durable commit.
+
+**1,000 users (little contention).**
+
+| pool | transfers/s | p50 ms | p95 ms | p99 ms | max ms | 201 responses | reconciled |
+|---|---|---|---|---|---|---|---|
+| 2 | 2133 | 23.0 | 26.8 | 32.4 | 35.0 | 20000 | yes |
+| 4 | 3148 | 15.3 | 19.6 | 26.2 | 34.9 | 20000 | yes |
+| 8 | 4712 | 10.3 | 12.5 | 20.8 | 24.4 | 20000 | yes |
+| 12 | 4906 | 9.6 | 13.1 | 21.8 | 37.5 | 20000 | yes |
+| 16 | 5799 | 8.3 | 10.6 | 17.9 | 29.4 | 20000 | yes |
+| 32 | 6207 | 7.6 | 11.7 | 17.8 | 50.6 | 20000 | yes |
+| 64 | 6403 | 7.2 | 12.5 | 17.1 | 121.0 | 20000 | yes |
+
+**20 users (hot accounts).**
+
+| pool | transfers/s | p50 ms | p95 ms | p99 ms | max ms | 201 responses | reconciled |
+|---|---|---|---|---|---|---|---|
+| 4 | 3024 | 16.1 | 19.6 | 26.7 | 38.9 | 20000 | yes |
+| 8 | 3363 | 14.1 | 19.8 | 31.9 | 54.0 | 20000 | yes |
+| 16 | 3614 | 12.5 | 22.9 | 30.7 | 56.1 | 20000 | yes |
+| 32 | 3597 | 8.4 | 41.0 | 109.1 | 487.3 | 20000 | yes |
+| 64 | 3300 | 3.8 | 62.3 | 258.5 | 1151.4 | 20000 | yes |
+
+**Reading.**
+- Little contention: throughput climbs to 16 connections (5,799/s, p95 10.6 ms), then gains
+  7 to 10% more at 32 and 64 while the worst request gets slower (max 51 and 121 ms).
+- Hot accounts: throughput peaks at 16 (3,614/s); at 32 and 64 it falls, and the tail explodes
+  (p99 109 and 259 ms, max 0.5 and 1.2 s). The extra connections do not add work that can run
+  in parallel: they queue on the same row locks inside Postgres, where waiting is less fair and
+  costs more than waiting for a pool connection.
+- Every run reconciled: no money lost under any setting.
+- **Chosen: pool of 16** (`ledgr serve -pool`). Headline: about 5,800 durable transfers/s with
+  p95 about 11 ms on a laptop, through the full HTTP path.

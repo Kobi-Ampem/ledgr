@@ -1,0 +1,27 @@
+# docker compose up --build, then:
+#   docker compose exec ledgr /ledgr create-client -name me
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: ledgr
+      POSTGRES_DB: ledgr
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "ledgr"]
+      interval: 2s
+      retries: 15
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  ledgr:
+    build: .
+    environment:
+      LEDGR_DSN: postgres://postgres:ledgr@db:5432/ledgr?sslmode=disable
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

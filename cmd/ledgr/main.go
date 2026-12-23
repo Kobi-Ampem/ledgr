@@ -3,11 +3,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/Kobi-Ampem/ledgr/internal/api"
@@ -25,6 +30,7 @@ commands:
   serve          run the HTTP API and the webhook dispatcher
   migrate        apply database migrations
   create-client  create an API client and print its key once
+  reconcile      check every bookkeeping invariant; exit 1 if any fails
 
 The database comes from -dsn or the LEDGR_DSN environment variable.
 `
@@ -42,6 +48,8 @@ func main() {
 		err = migrate(os.Args[2:])
 	case "create-client":
 		err = createClient(os.Args[2:])
+	case "reconcile":
+		err = reconcile(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "ledgr: unknown command %q\n\n%s", os.Args[1], usage)
 		os.Exit(2)
@@ -66,11 +74,16 @@ func serve(args []string) error {
 	// drop, and holds a runaway retry loop to 10 requests per second.
 	rate := fs.Float64("rate", 10, "default requests per second per client")
 	burst := fs.Int("burst", 200, "default burst per client")
+	// 16 from experiment 5: the most throughput with hot accounts, and more connections only
+	// queue on row locks inside Postgres, where tail latency grows.
+	poolSize := fs.Int("pool", 16, "database connections")
 	scorerURL := fs.String("scorer-url", os.Getenv("LEDGR_SCORER_URL"),
 		"fraud scorer endpoint, for example http://localhost:8000/v1/score (empty: allow all)")
 	fs.Parse(args)
-	ctx := context.Background()
-	pool, err := db.Open(ctx, *dsn, 0)
+	// SIGTERM is what Docker and systemd send to stop a service.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	pool, err := db.Open(ctx, *dsn, int32(*poolSize))
 	if err != nil {
 		return err
 	}
@@ -93,9 +106,43 @@ func serve(args []string) error {
 		IdleTimeout:       60 * time.Second,
 	}
 	d := &webhook.Dispatcher{Pool: pool, Log: log, AllowPrivate: *allowPrivate}
-	go d.Run(ctx)
-	log.Info("listening", "addr", *addr)
-	return srv.ListenAndServe()
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	log.Info("listening", "addr", ln.Addr().String())
+	return serveUntil(ctx, srv, ln, d, log)
+}
+
+// serveUntil serves until ctx is cancelled, then shuts down gracefully: it stops accepting,
+// lets requests in flight finish (up to 20 s), and lets the dispatcher record the outcome of
+// the round it is sending before returning.
+func serveUntil(ctx context.Context, srv *http.Server, ln net.Listener, d *webhook.Dispatcher, log *slog.Logger) error {
+	dctx, stopDispatch := context.WithCancel(context.WithoutCancel(ctx))
+	dispatched := make(chan struct{})
+	go func() {
+		defer close(dispatched)
+		d.Run(dctx)
+	}()
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+
+	var err error
+	select {
+	case err = <-served: // the listener failed
+	case <-ctx.Done():
+		log.Info("shutting down")
+		sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err = srv.Shutdown(sctx)
+		<-served
+	}
+	stopDispatch()
+	<-dispatched
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	return err
 }
 
 func migrate(args []string) error {
@@ -135,5 +182,27 @@ func createClient(args []string) error {
 		return err
 	}
 	fmt.Printf("client %s (%s)\nAPI key, shown once: %s\n", c.ID, c.Name, key)
+	return nil
+}
+
+func reconcile(args []string) error {
+	fs := flag.NewFlagSet("reconcile", flag.ExitOnError)
+	dsn := dsnFlag(fs)
+	fs.Parse(args)
+	ctx := context.Background()
+	pool, err := db.Open(ctx, *dsn, 2)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	rep, err := ledger.New(pool).Reconcile(ctx)
+	if err != nil {
+		return err
+	}
+	out, _ := json.MarshalIndent(rep, "", "  ")
+	fmt.Println(string(out))
+	if !rep.OK {
+		return fmt.Errorf("reconciliation failed")
+	}
 	return nil
 }
